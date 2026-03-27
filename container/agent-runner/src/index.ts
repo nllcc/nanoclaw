@@ -338,6 +338,8 @@ async function runQuery(
   containerInput: ContainerInput,
   sdkEnv: Record<string, string | undefined>,
   resumeAt?: string,
+  minimaxApiKey?: string,
+  minimaxApiHost?: string,
 ): Promise<{ newSessionId?: string; lastAssistantUuid?: string; closedDuringQuery: boolean }> {
   const stream = new MessageStream();
   stream.push(prompt);
@@ -409,7 +411,8 @@ async function runQuery(
         'TeamCreate', 'TeamDelete', 'SendMessage',
         'TodoWrite', 'ToolSearch', 'Skill',
         'NotebookEdit',
-        'mcp__nanoclaw__*'
+        'mcp__nanoclaw__*',
+        'mcp__MiniMax__*'
       ],
       env: sdkEnv,
       permissionMode: 'bypassPermissions',
@@ -425,7 +428,17 @@ async function runQuery(
             NANOCLAW_IS_MAIN: containerInput.isMain ? '1' : '0',
           },
         },
-      },
+        ...(minimaxApiKey ? {
+          MiniMax: {
+            command: 'uvx',
+            args: ['minimax-coding-plan-mcp', '-y'],
+            env: {
+              MINIMAX_API_KEY: minimaxApiKey || '',
+              MINIMAX_API_HOST: minimaxApiHost || 'https://api.minimax.io',
+            },
+          },
+        } : {}),
+      } as Record<string, { command: string; args: string[]; env: Record<string, string> }>,
       hooks: {
         PreCompact: [{ hooks: [createPreCompactHook(containerInput.assistantName)] }],
       },
@@ -536,6 +549,25 @@ async function main(): Promise<void> {
   // No real secrets exist in the container environment.
   const sdkEnv: Record<string, string | undefined> = { ...process.env };
 
+  // Read MiniMax API key from host-mounted settings for web search MCP
+  // The host's ANTHROPIC_AUTH_TOKEN IS the MiniMax API key when using MiniMax proxy
+  const hostSettingsPath = '/home/node/.claude/settings.json';
+  let minimaxApiKey = '';
+  let minimaxApiHost = 'https://api.minimax.io';
+  try {
+    const hostSettings = JSON.parse(fs.readFileSync(hostSettingsPath, 'utf-8'));
+    minimaxApiKey = hostSettings.env?.ANTHROPIC_AUTH_TOKEN || '';
+    // Extract base URL without /anthropic suffix for MCP host
+    const baseUrl = hostSettings.env?.ANTHROPIC_BASE_URL || '';
+    if (baseUrl.includes('minimax.io')) {
+      minimaxApiHost = baseUrl.includes('/anthropic')
+        ? baseUrl.replace('/anthropic', '')
+        : baseUrl;
+    }
+  } catch {
+    // Use defaults if not found
+  }
+
   const __dirname = path.dirname(fileURLToPath(import.meta.url));
   const mcpServerPath = path.join(__dirname, 'ipc-mcp-stdio.js');
 
@@ -582,7 +614,7 @@ async function main(): Promise<void> {
     while (true) {
       log(`Starting query (session: ${sessionId || 'new'}, resumeAt: ${resumeAt || 'latest'})...`);
 
-      const queryResult = await runQuery(prompt, sessionId, mcpServerPath, containerInput, sdkEnv, resumeAt);
+      const queryResult = await runQuery(prompt, sessionId, mcpServerPath, containerInput, sdkEnv, resumeAt, minimaxApiKey, minimaxApiHost);
       if (queryResult.newSessionId) {
         sessionId = queryResult.newSessionId;
       }

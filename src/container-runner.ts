@@ -4,6 +4,7 @@
  */
 import { ChildProcess, exec, spawn } from 'child_process';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 
 import {
@@ -124,6 +125,17 @@ function buildVolumeMounts(
     '.claude',
   );
   fs.mkdirSync(groupSessionsDir, { recursive: true });
+
+  // Read MiniMax API key from host settings for MCP server
+  const hostSettingsPath = path.join(os.homedir(), '.claude', 'settings.json');
+  let minimaxApiKey = '';
+  try {
+    const hostSettings = JSON.parse(fs.readFileSync(hostSettingsPath, 'utf-8'));
+    minimaxApiKey = hostSettings.env?.MINIMAX_API_KEY || '';
+  } catch {
+    // Use empty key if not found
+  }
+
   const settingsFile = path.join(groupSessionsDir, 'settings.json');
   if (!fs.existsSync(settingsFile)) {
     fs.writeFileSync(
@@ -140,6 +152,17 @@ function buildVolumeMounts(
             // Enable Claude's memory feature (persists user preferences between sessions)
             // https://code.claude.com/docs/en/memory#manage-auto-memory
             CLAUDE_CODE_DISABLE_AUTO_MEMORY: '0',
+          },
+          mcpServers: {
+            MiniMax: {
+              type: 'stdio',
+              command: 'uvx',
+              args: ['minimax-coding-plan-mcp', '-y'],
+              env: {
+                MINIMAX_API_KEY: minimaxApiKey,
+                MINIMAX_API_HOST: 'https://api.minimax.io',
+              },
+            },
           },
         },
         null,
@@ -159,6 +182,17 @@ function buildVolumeMounts(
       fs.cpSync(srcDir, dstDir, { recursive: true });
     }
   }
+  // Mount host's Claude settings (includes MiniMax config) read-only
+  // so the SDK picks up ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN.
+  const hostClaudeSettings = path.join(os.homedir(), '.claude', 'settings.json');
+  if (fs.existsSync(hostClaudeSettings)) {
+    mounts.push({
+      hostPath: hostClaudeSettings,
+      containerPath: '/home/node/.claude/settings.json',
+      readonly: true,
+    });
+  }
+
   mounts.push({
     hostPath: groupSessionsDir,
     containerPath: '/home/node/.claude',
